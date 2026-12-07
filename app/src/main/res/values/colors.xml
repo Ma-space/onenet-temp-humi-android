@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#F4F7FB</color>
+    <color name="card">#FFFFFF</color>
+    <color name="ink">#1D2939</color>
+    <color name="sub">#7A8699</color>
+    <color name="line">#E7ECF3</color>
+    <color name="temp">#F2764B</color>
+    <color name="temp_soft">#FFF0E9</color>
+    <color name="humi">#3B82F6</color>
+    <color name="humi_soft">#EAF2FF</color>
+    <color name="ok">#16A34A</color>
+    <color name="bad">#DC2626</color>
+</resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">温湿度看板</string>
+    <string name="title">OneNET 温湿度看板</string>
+    <string name="subtitle">STjNz5W51T / myt · SHT40 · 每 5 秒刷新</string>
+    <string name="temp_label">温度</string>
+    <string name="humi_label">湿度</string>
+    <string name="led_label">LED 状态</string>
+    <string name="update_label">最后更新</string>
+    <string name="status_label">状态</string>
+    <string name="refresh">立即刷新</string>
+    <string name="dash">--</string>
+</resources>
