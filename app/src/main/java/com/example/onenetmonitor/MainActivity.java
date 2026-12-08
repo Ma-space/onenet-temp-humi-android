@@ -67,7 +67,9 @@ public class MainActivity extends Activity {
     private static final int[] SCENE_COLS = {0xFFF2764B, 0xFF6366F1, 0xFF475569};
 
     private TextView tvTemp, tvHumi, tvLed, tvTime, tvStatus, tvAq, tvAqLevel;
-    private TextView tvLightStatus, tvBri1, tvBri2;
+    private TextView tvDoorBadge, tvLightStatus, tvBri1, tvBri2;
+    private Button btnDoorToggle;
+    private boolean doorUnlocked = false;
     private LinearLayout[] sceneBtns = new LinearLayout[3];
     private TextView[] sceneTitles = new TextView[3];
     private TextView[] sceneSubs = new TextView[3];
@@ -103,6 +105,7 @@ public class MainActivity extends Activity {
         Button btnRefresh = findViewById(R.id.btnRefresh);
 
         buildAqCard(btnRefresh);
+        buildDoorCard(btnRefresh);
         buildSceneCard(btnRefresh);
         buildLightCard(btnRefresh);
 
@@ -217,6 +220,166 @@ public class MainActivity extends Activity {
 
         int idx = parent.indexOfChild(btnRefresh);
         parent.addView(card, idx < 0 ? parent.getChildCount() : idx, cardLp);
+    }
+
+    /* ---------- 智能门锁状态卡片 (联动 PC 端 YOLO11 人脸识别) ---------- */
+    private void buildDoorCard(Button btnRefresh) {
+        LinearLayout parent = (LinearLayout) btnRefresh.getParent();
+        if (parent == null) return;
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackgroundResource(R.drawable.card_bg);
+        int pad = dp(16);
+        card.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(14);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("智能门锁 (AI 人脸)");
+        title.setTextColor(C_INK);
+        title.setTextSize(14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        left.addView(title);
+
+        tvDoorBadge = new TextView(this);
+        tvDoorBadge.setText("已上锁");
+        tvDoorBadge.setTextSize(12);
+        tvDoorBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        tvDoorBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(8);
+        left.addView(tvDoorBadge, bLp);
+
+        card.addView(left, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        btnDoorToggle = new Button(this);
+        btnDoorToggle.setText("远程开锁");
+        btnDoorToggle.setTextSize(13);
+        btnDoorToggle.setTextColor(Color.WHITE);
+        btnDoorToggle.setAllCaps(false);
+        btnDoorToggle.setPadding(dp(14), dp(6), dp(14), dp(6));
+        btnDoorToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleDoorLock(!doorUnlocked);
+            }
+        });
+        card.addView(btnDoorToggle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        renderDoorState();
+
+        int idx = parent.indexOfChild(btnRefresh);
+        parent.addView(card, idx < 0 ? parent.getChildCount() : idx, cardLp);
+    }
+
+    private void renderDoorState() {
+        if (tvDoorBadge == null || btnDoorToggle == null) return;
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setCornerRadius(dp(9));
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setCornerRadius(dp(10));
+
+        if (doorUnlocked) {
+            tvDoorBadge.setText("已开锁 · 欢迎回家");
+            tvDoorBadge.setTextColor(C_CLEAN);
+            badgeBg.setColor(S_CLEAN);
+            btnDoorToggle.setText("一键上锁");
+            btnBg.setColor(0xFF475569);
+        } else {
+            tvDoorBadge.setText("已上锁 · 安防中");
+            tvDoorBadge.setTextColor(C_SUB);
+            badgeBg.setColor(0xFFEEF2F7);
+            btnDoorToggle.setText("远程开锁");
+            btnBg.setColor(C_CLEAN);
+        }
+        tvDoorBadge.setBackground(badgeBg);
+        btnDoorToggle.setBackground(btnBg);
+    }
+
+    private void toggleDoorLock(final boolean open) {
+        doorUnlocked = open;
+        renderDoorState();
+        lastSetMs = System.currentTimeMillis();
+        if (tvLightStatus != null) {
+            tvLightStatus.setText(open ? "远程开锁中..." : "远程上锁中...");
+            tvLightStatus.setTextColor(C_SUB);
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String res = httpPostDoor(open);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (tvLightStatus == null) return;
+                        try {
+                            JSONObject j = new JSONObject(res);
+                            if (j.optInt("code", -1) == 0) {
+                                tvLightStatus.setText((open ? "门锁已开 " : "门锁已锁 ") + fmt.format(new Date()));
+                                tvLightStatus.setTextColor(C_CLEAN);
+                            } else {
+                                tvLightStatus.setText("门锁下发失败: " + j.optString("msg", ""));
+                                tvLightStatus.setTextColor(C_HIGH);
+                            }
+                        } catch (Exception e) {
+                            tvLightStatus.setText("门锁下发异常");
+                            tvLightStatus.setTextColor(C_HIGH);
+                        }
+                    }
+                });
+            }
+        }, "onenet-door").start();
+    }
+
+    private String httpPostDoor(boolean open) {
+        HttpURLConnection conn = null;
+        try {
+            JSONObject params = new JSONObject();
+            params.put("door_lock", open);
+            JSONObject body = new JSONObject();
+            body.put("product_id", PRODUCT_ID);
+            body.put("device_name", DEVICE_NAME);
+            body.put("params", params);
+
+            URL url = new URL(API_SET);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", TOKEN);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+
+            byte[] out = body.toString().getBytes("UTF-8");
+            OutputStream os = conn.getOutputStream();
+            os.write(out);
+            os.flush();
+            os.close();
+
+            int code = conn.getResponseCode();
+            java.io.InputStream is = (code == 200) ? conn.getInputStream() : conn.getErrorStream();
+            if (is == null) return "{\"code\":-1,\"msg\":\"HTTP " + code + "\"}";
+
+            BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "{\"code\":-1,\"msg\":\"" + safe(e.getMessage()) + "\"}";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     /* ---------- 一键场景模式卡片 (回家 / 睡眠 / 离家) ---------- */
@@ -696,7 +859,7 @@ public class MainActivity extends Activity {
             }
             JSONArray arr = j.getJSONArray("data");
             String temp = null, humi = null, led = null, aq = null, aqLevel = null;
-            String ledBri = null, led2 = null, led2Bri = null;
+            String ledBri = null, led2 = null, led2Bri = null, doorLock = null;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject it = arr.getJSONObject(i);
                 String id = it.optString("identifier");
@@ -707,6 +870,7 @@ public class MainActivity extends Activity {
                 else if ("led_bri".equals(id)) ledBri = val;
                 else if ("led2".equals(id)) led2 = val;
                 else if ("led2_bri".equals(id)) led2Bri = val;
+                else if ("door_lock".equals(id)) doorLock = val;
                 else if ("aq".equals(id)) aq = val;
                 else if ("aq_level".equals(id)) aqLevel = val;
             }
@@ -720,10 +884,14 @@ public class MainActivity extends Activity {
                 boolean on = "true".equalsIgnoreCase(led) || "1".equals(led);
                 tvLed.setText(on ? "开启" : "关闭");
             }
-            /* 若距离刚手动下发超过 3 秒且未在拖动滑块, 则用云端最新状态同步两路开关和滑块 */
+            /* 若距离刚手动下发超过 3 秒且未在拖动滑块, 则用云端最新状态同步两路开关、滑块与门锁 */
             if (System.currentTimeMillis() - lastSetMs > 3000L) {
                 syncLightRow(true, led, ledBri);
                 syncLightRow(false, led2, led2Bri);
+                if (doorLock != null && !doorLock.isEmpty()) {
+                    doorUnlocked = "true".equalsIgnoreCase(doorLock) || "1".equals(doorLock);
+                    renderDoorState();
+                }
             }
             if (aq != null || aqLevel != null) {
                 applyAq(aq, aqLevel);
