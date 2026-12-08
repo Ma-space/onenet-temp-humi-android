@@ -60,8 +60,17 @@ public class MainActivity extends Activity {
     private static final int[] AQ_MAIN = {C_CLEAN, C_LOW, C_MID, C_HIGH};
     private static final int[] AQ_SOFT = {S_CLEAN, S_LOW, S_MID, S_HIGH};
 
+    private static final String[] SCENE_NAMES = {"回家模式", "睡眠模式", "离家模式"};
+    private static final String[] SCENE_DESCS = {"80% / 50%", "关 / 15%", "全屋关灯"};
+    private static final int[] SCENE_BRI1 = {80, 0, 0};
+    private static final int[] SCENE_BRI2 = {50, 15, 0};
+    private static final int[] SCENE_COLS = {0xFFF2764B, 0xFF6366F1, 0xFF475569};
+
     private TextView tvTemp, tvHumi, tvLed, tvTime, tvStatus, tvAq, tvAqLevel;
     private TextView tvLightStatus, tvBri1, tvBri2;
+    private LinearLayout[] sceneBtns = new LinearLayout[3];
+    private TextView[] sceneTitles = new TextView[3];
+    private TextView[] sceneSubs = new TextView[3];
     private Switch swLed1, swLed2;
     private SeekBar sbLed1, sbLed2;
     private boolean syncingUi = false;
@@ -94,6 +103,7 @@ public class MainActivity extends Activity {
         Button btnRefresh = findViewById(R.id.btnRefresh);
 
         buildAqCard(btnRefresh);
+        buildSceneCard(btnRefresh);
         buildLightCard(btnRefresh);
 
         btnRefresh.setOnClickListener(new View.OnClickListener() {
@@ -207,6 +217,195 @@ public class MainActivity extends Activity {
 
         int idx = parent.indexOfChild(btnRefresh);
         parent.addView(card, idx < 0 ? parent.getChildCount() : idx, cardLp);
+    }
+
+    /* ---------- 一键场景模式卡片 (回家 / 睡眠 / 离家) ---------- */
+    private void buildSceneCard(Button btnRefresh) {
+        LinearLayout parent = (LinearLayout) btnRefresh.getParent();
+        if (parent == null) return;
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.card_bg);
+        int pad = dp(16);
+        card.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(14);
+
+        TextView title = new TextView(this);
+        title.setText("一键场景模式");
+        title.setTextColor(C_INK);
+        title.setTextSize(14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(12);
+
+        for (int i = 0; i < 3; i++) {
+            final int sc = i;
+            LinearLayout btn = new LinearLayout(this);
+            btn.setOrientation(LinearLayout.VERTICAL);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(6), dp(12), dp(6), dp(12));
+
+            TextView tvT = new TextView(this);
+            tvT.setText(SCENE_NAMES[i]);
+            tvT.setTextSize(13);
+            tvT.setTypeface(Typeface.DEFAULT_BOLD);
+            tvT.setGravity(Gravity.CENTER);
+            btn.addView(tvT);
+
+            TextView tvS = new TextView(this);
+            tvS.setText(SCENE_DESCS[i]);
+            tvS.setTextSize(11);
+            tvS.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.topMargin = dp(3);
+            btn.addView(tvS, sLp);
+
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    applyScene(sc);
+                }
+            });
+
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) bLp.leftMargin = dp(8);
+            row.addView(btn, bLp);
+
+            sceneBtns[i] = btn;
+            sceneTitles[i] = tvT;
+            sceneSubs[i] = tvS;
+        }
+
+        card.addView(row, rowLp);
+        refreshSceneHighlight();
+
+        int idx = parent.indexOfChild(btnRefresh);
+        parent.addView(card, idx < 0 ? parent.getChildCount() : idx, cardLp);
+    }
+
+    private void applyScene(final int sc) {
+        final int b1 = SCENE_BRI1[sc];
+        final int b2 = SCENE_BRI2[sc];
+
+        syncingUi = true;
+        if (swLed1 != null) swLed1.setChecked(b1 > 0);
+        if (sbLed1 != null) sbLed1.setProgress(b1);
+        if (tvBri1 != null) tvBri1.setText(b1 + "%");
+        if (swLed2 != null) swLed2.setChecked(b2 > 0);
+        if (sbLed2 != null) sbLed2.setProgress(b2);
+        if (tvBri2 != null) tvBri2.setText(b2 + "%");
+        syncingUi = false;
+        refreshSceneHighlight();
+
+        lastSetMs = System.currentTimeMillis();
+        if (tvLightStatus != null) {
+            tvLightStatus.setText("切换" + SCENE_NAMES[sc] + "...");
+            tvLightStatus.setTextColor(C_SUB);
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String res = httpPostSetScene(b1, b2);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (tvLightStatus == null) return;
+                        try {
+                            JSONObject j = new JSONObject(res);
+                            if (j.optInt("code", -1) == 0) {
+                                tvLightStatus.setText(SCENE_NAMES[sc] + " " + fmt.format(new Date()));
+                                tvLightStatus.setTextColor(C_CLEAN);
+                            } else {
+                                tvLightStatus.setText("下发失败: " + j.optString("msg", ""));
+                                tvLightStatus.setTextColor(C_HIGH);
+                            }
+                        } catch (Exception e) {
+                            tvLightStatus.setText("下发异常");
+                            tvLightStatus.setTextColor(C_HIGH);
+                        }
+                    }
+                });
+            }
+        }, "onenet-scene").start();
+    }
+
+    private String httpPostSetScene(int b1, int b2) {
+        HttpURLConnection conn = null;
+        try {
+            JSONObject params = new JSONObject();
+            params.put("led", b1 > 0);
+            params.put("led_bri", b1);
+            params.put("led2", b2 > 0);
+            params.put("led2_bri", b2);
+
+            JSONObject body = new JSONObject();
+            body.put("product_id", PRODUCT_ID);
+            body.put("device_name", DEVICE_NAME);
+            body.put("params", params);
+
+            URL url = new URL(API_SET);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", TOKEN);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+
+            byte[] out = body.toString().getBytes("UTF-8");
+            OutputStream os = conn.getOutputStream();
+            os.write(out);
+            os.flush();
+            os.close();
+
+            int code = conn.getResponseCode();
+            java.io.InputStream is = (code == 200) ? conn.getInputStream() : conn.getErrorStream();
+            if (is == null) return "{\"code\":-1,\"msg\":\"HTTP " + code + "\"}";
+
+            BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "{\"code\":-1,\"msg\":\"" + safe(e.getMessage()) + "\"}";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void refreshSceneHighlight() {
+        int b1 = (swLed1 != null && swLed1.isChecked() && sbLed1 != null) ? sbLed1.getProgress() : 0;
+        int b2 = (swLed2 != null && swLed2.isChecked() && sbLed2 != null) ? sbLed2.getProgress() : 0;
+
+        for (int i = 0; i < 3; i++) {
+            if (sceneBtns[i] == null) continue;
+            boolean active = (b1 == SCENE_BRI1[i] && b2 == SCENE_BRI2[i]);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(10));
+            if (active) {
+                bg.setColor(SCENE_COLS[i]);
+                sceneTitles[i].setTextColor(Color.WHITE);
+                sceneSubs[i].setTextColor(0xE6FFFFFF);
+            } else {
+                bg.setColor(0xFFF4F7FB);
+                bg.setStroke(dp(1), 0xFFE2E8F0);
+                sceneTitles[i].setTextColor(C_INK);
+                sceneSubs[i].setTextColor(C_SUB);
+            }
+            sceneBtns[i].setBackground(bg);
+        }
     }
 
     /* ---------- 双路智能照明控制卡片 (客厅 PA8 + 卧室 PD2 开关与无级调光) ---------- */
@@ -331,6 +530,7 @@ public class MainActivity extends Activity {
                     syncingUi = false;
                 }
                 tvPct.setText((isChecked ? bri : 0) + "%");
+                refreshSceneHighlight();
                 sendLightCmd(isLiving, isChecked, isChecked ? bri : 0);
             }
         });
@@ -354,6 +554,7 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar seekBar) {
                 if (isLiving) dragging1 = false; else dragging2 = false;
                 int p = seekBar.getProgress();
+                refreshSceneHighlight();
                 sendLightCmd(isLiving, p > 0, p);
             }
         });
@@ -564,6 +765,7 @@ public class MainActivity extends Activity {
         sb.setProgress(showBri);
         tvPct.setText(showBri + "%");
         syncingUi = false;
+        refreshSceneHighlight();
     }
 
     /* 空气质量: ppm 大数字 + 等级徽标 + 四段刻度条 */
