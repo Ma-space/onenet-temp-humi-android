@@ -11,7 +11,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CompoundButton;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -19,6 +22,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.text.SimpleDateFormat;
@@ -31,8 +35,15 @@ public class MainActivity extends Activity {
     private static final String TOKEN =
             "version=2022-05-01&res=products%2FSTjNz5W51T%2Fdevices%2Fmyt&et=2111998391&method=sha1&sign=0DEbXjvq6ndaIF3ZTPlS6D0ynKU%3D";
 
+    private static final String PRODUCT_ID = "STjNz5W51T";
+    private static final String DEVICE_NAME = "myt";
+
     private static final String API =
-            "https://iot-api.heclouds.com/thingmodel/query-device-property?product_id=STjNz5W51T&device_name=myt";
+            "https://iot-api.heclouds.com/thingmodel/query-device-property?product_id="
+                    + PRODUCT_ID + "&device_name=" + DEVICE_NAME;
+
+    private static final String API_SET =
+            "https://iot-api.heclouds.com/thingmodel/set-device-property";
 
     private static final long PERIOD_MS = 5000L;
 
@@ -50,6 +61,12 @@ public class MainActivity extends Activity {
     private static final int[] AQ_SOFT = {S_CLEAN, S_LOW, S_MID, S_HIGH};
 
     private TextView tvTemp, tvHumi, tvLed, tvTime, tvStatus, tvAq, tvAqLevel;
+    private TextView tvLightStatus, tvBri1, tvBri2;
+    private Switch swLed1, swLed2;
+    private SeekBar sbLed1, sbLed2;
+    private boolean syncingUi = false;
+    private boolean dragging1 = false, dragging2 = false;
+    private long lastSetMs = 0L;
     private View[] bars = new View[0];
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.getDefault());
@@ -77,6 +94,7 @@ public class MainActivity extends Activity {
         Button btnRefresh = findViewById(R.id.btnRefresh);
 
         buildAqCard(btnRefresh);
+        buildLightCard(btnRefresh);
 
         btnRefresh.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -104,9 +122,9 @@ public class MainActivity extends Activity {
         if (parent.getChildCount() > 1
                 && parent.getChildAt(0) instanceof TextView
                 && parent.getChildAt(1) instanceof TextView) {
-            ((TextView) parent.getChildAt(0)).setText("OneNET 环境监测");
+            ((TextView) parent.getChildAt(0)).setText("智能家居中控");
             ((TextView) parent.getChildAt(1))
-                    .setText("STjNz5W51T / myt · SHT40 + MQ2 · 每 5 秒刷新");
+                    .setText("STjNz5W51T / myt · 环境监测 + 双路调光 · 每 5 秒刷新");
         }
 
         LinearLayout card = new LinearLayout(this);
@@ -191,6 +209,237 @@ public class MainActivity extends Activity {
         parent.addView(card, idx < 0 ? parent.getChildCount() : idx, cardLp);
     }
 
+    /* ---------- 双路智能照明控制卡片 (客厅 PA8 + 卧室 PD2 开关与无级调光) ---------- */
+    private void buildLightCard(Button btnRefresh) {
+        LinearLayout parent = (LinearLayout) btnRefresh.getParent();
+        if (parent == null) return;
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.card_bg);
+        int pad = dp(16);
+        card.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(14);
+
+        /* 卡片头: 标题 + 下发状态 */
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("智能照明控制");
+        title.setTextColor(C_INK);
+        title.setTextSize(14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        tvLightStatus = new TextView(this);
+        tvLightStatus.setText("双向同步");
+        tvLightStatus.setTextSize(12);
+        tvLightStatus.setTextColor(C_SUB);
+        head.addView(tvLightStatus);
+
+        card.addView(head, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        /* 第一路: 客厅灯 (PA8 -> led / led_bri) */
+        addLightRow(card, true, "客厅灯 (PA8)", 0xFFF2764B);
+
+        /* 分割线 */
+        View div = new View(this);
+        div.setBackgroundColor(0xFFE7ECF3);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.topMargin = dp(12);
+        divLp.bottomMargin = dp(12);
+        card.addView(div, divLp);
+
+        /* 第二路: 卧室灯 (PD2 -> led2 / led2_bri) */
+        addLightRow(card, false, "卧室灯 (PD2)", 0xFF10B981);
+
+        int idx = parent.indexOfChild(btnRefresh);
+        parent.addView(card, idx < 0 ? parent.getChildCount() : idx, cardLp);
+    }
+
+    private void addLightRow(LinearLayout card, final boolean isLiving, String name, int accentColor) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(12);
+
+        View dot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(accentColor);
+        dot.setBackground(dotBg);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(10), dp(10));
+        dotLp.rightMargin = dp(8);
+        row.addView(dot, dotLp);
+
+        TextView tvName = new TextView(this);
+        tvName.setText(name);
+        tvName.setTextColor(C_INK);
+        tvName.setTextSize(14);
+        row.addView(tvName, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView tvPct = new TextView(this);
+        tvPct.setText("0%");
+        tvPct.setTextColor(accentColor);
+        tvPct.setTextSize(14);
+        tvPct.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams pctLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pctLp.rightMargin = dp(10);
+        row.addView(tvPct, pctLp);
+
+        final Switch sw = new Switch(this);
+        row.addView(sw);
+        card.addView(row, rowLp);
+
+        final SeekBar sb = new SeekBar(this);
+        sb.setMax(100);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.topMargin = dp(6);
+        card.addView(sb, sbLp);
+
+        if (isLiving) {
+            tvBri1 = tvPct;
+            swLed1 = sw;
+            sbLed1 = sb;
+        } else {
+            tvBri2 = tvPct;
+            swLed2 = sw;
+            sbLed2 = sb;
+        }
+
+        sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (syncingUi) return;
+                int bri = sb.getProgress();
+                if (isChecked && bri == 0) {
+                    bri = 50;
+                    syncingUi = true;
+                    sb.setProgress(bri);
+                    syncingUi = false;
+                }
+                tvPct.setText((isChecked ? bri : 0) + "%");
+                sendLightCmd(isLiving, isChecked, isChecked ? bri : 0);
+            }
+        });
+
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                tvPct.setText(progress + "%");
+                syncingUi = true;
+                sw.setChecked(progress > 0);
+                syncingUi = false;
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                if (isLiving) dragging1 = true; else dragging2 = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                if (isLiving) dragging1 = false; else dragging2 = false;
+                int p = seekBar.getProgress();
+                sendLightCmd(isLiving, p > 0, p);
+            }
+        });
+    }
+
+    private void sendLightCmd(final boolean isLiving, final boolean on, final int bri) {
+        lastSetMs = System.currentTimeMillis();
+        if (tvLightStatus != null) {
+            tvLightStatus.setText("下发中...");
+            tvLightStatus.setTextColor(C_SUB);
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String res = httpPostSet(isLiving, on, bri);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (tvLightStatus == null) return;
+                        try {
+                            JSONObject j = new JSONObject(res);
+                            if (j.optInt("code", -1) == 0) {
+                                tvLightStatus.setText("已下发 " + fmt.format(new Date()));
+                                tvLightStatus.setTextColor(C_CLEAN);
+                            } else {
+                                tvLightStatus.setText("下发失败: " + j.optString("msg", ""));
+                                tvLightStatus.setTextColor(C_HIGH);
+                            }
+                        } catch (Exception e) {
+                            tvLightStatus.setText("下发异常");
+                            tvLightStatus.setTextColor(C_HIGH);
+                        }
+                    }
+                });
+            }
+        }, "onenet-set").start();
+    }
+
+    private String httpPostSet(boolean isLiving, boolean on, int bri) {
+        HttpURLConnection conn = null;
+        try {
+            JSONObject params = new JSONObject();
+            if (isLiving) {
+                params.put("led", on);
+                params.put("led_bri", bri);
+            } else {
+                params.put("led2", on);
+                params.put("led2_bri", bri);
+            }
+            JSONObject body = new JSONObject();
+            body.put("product_id", PRODUCT_ID);
+            body.put("device_name", DEVICE_NAME);
+            body.put("params", params);
+
+            URL url = new URL(API_SET);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", TOKEN);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+
+            byte[] out = body.toString().getBytes("UTF-8");
+            OutputStream os = conn.getOutputStream();
+            os.write(out);
+            os.flush();
+            os.close();
+
+            int code = conn.getResponseCode();
+            java.io.InputStream is = (code == 200) ? conn.getInputStream() : conn.getErrorStream();
+            if (is == null) return "{\"code\":-1,\"msg\":\"HTTP " + code + "\"}";
+
+            BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "{\"code\":-1,\"msg\":\"" + safe(e.getMessage()) + "\"}";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     /* ---------- 网络: 子线程请求, 主线程更新 UI ---------- */
     private void fetch() {
         setStatus("刷新中...", C_SUB);
@@ -246,6 +495,7 @@ public class MainActivity extends Activity {
             }
             JSONArray arr = j.getJSONArray("data");
             String temp = null, humi = null, led = null, aq = null, aqLevel = null;
+            String ledBri = null, led2 = null, led2Bri = null;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject it = arr.getJSONObject(i);
                 String id = it.optString("identifier");
@@ -253,6 +503,9 @@ public class MainActivity extends Activity {
                 if ("temp".equals(id)) temp = val;
                 else if ("humi".equals(id)) humi = val;
                 else if ("led".equals(id)) led = val;
+                else if ("led_bri".equals(id)) ledBri = val;
+                else if ("led2".equals(id)) led2 = val;
+                else if ("led2_bri".equals(id)) led2Bri = val;
                 else if ("aq".equals(id)) aq = val;
                 else if ("aq_level".equals(id)) aqLevel = val;
             }
@@ -266,6 +519,11 @@ public class MainActivity extends Activity {
                 boolean on = "true".equalsIgnoreCase(led) || "1".equals(led);
                 tvLed.setText(on ? "开启" : "关闭");
             }
+            /* 若距离刚手动下发超过 3 秒且未在拖动滑块, 则用云端最新状态同步两路开关和滑块 */
+            if (System.currentTimeMillis() - lastSetMs > 3000L) {
+                syncLightRow(true, led, ledBri);
+                syncLightRow(false, led2, led2Bri);
+            }
             if (aq != null || aqLevel != null) {
                 applyAq(aq, aqLevel);
             }
@@ -274,6 +532,38 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             setStatus("解析失败: " + safe(e.getMessage()), Color.parseColor("#DC2626"));
         }
+    }
+
+    private void syncLightRow(boolean isLiving, String swStr, String briStr) {
+        if (isLiving && dragging1) return;
+        if (!isLiving && dragging2) return;
+        Switch sw = isLiving ? swLed1 : swLed2;
+        SeekBar sb = isLiving ? sbLed1 : sbLed2;
+        TextView tvPct = isLiving ? tvBri1 : tvBri2;
+        if (sw == null || sb == null || tvPct == null) return;
+
+        boolean hasSw = (swStr != null && !swStr.isEmpty());
+        boolean hasBri = (briStr != null && !briStr.isEmpty());
+        if (!hasSw && !hasBri) return;
+
+        int bri = sb.getProgress();
+        if (hasBri) {
+            try {
+                bri = (int) Math.round(Double.parseDouble(briStr.trim()));
+            } catch (Exception ignored) { }
+            if (bri < 0) bri = 0;
+            if (bri > 100) bri = 100;
+        }
+        boolean on = hasSw
+                ? ("true".equalsIgnoreCase(swStr) || "1".equals(swStr))
+                : (bri > 0);
+        int showBri = on ? bri : 0;
+
+        syncingUi = true;
+        sw.setChecked(on);
+        sb.setProgress(showBri);
+        tvPct.setText(showBri + "%");
+        syncingUi = false;
     }
 
     /* 空气质量: ppm 大数字 + 等级徽标 + 四段刻度条 */
